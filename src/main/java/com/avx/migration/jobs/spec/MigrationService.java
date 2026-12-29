@@ -5,30 +5,16 @@ import com.avx.migration.dto.Migration;
 import java.util.List;
 
 /**
- * Service interface for managing migrations.
+ * Programmatic API of DB Migrator (inject it anywhere in your application).
  */
 public interface MigrationService {
 
-    /**
-     * Retrieves a list of all available migrations.
-     *
-     * @return a list of {@link Migration} objects representing the migrations.
-     */
+    /** Every version with its jobs and their current status. */
     List<Migration> getMigrations();
 
-    /**
-     * Performs a migration from one version to another.
-     *
-     * @param from the version to migrate from.
-     * @param to   the version to migrate to.
-     */
+    /** Migrates the versions in {@code [from, to]}, skipping jobs already migrated. */
     void migrate(String from, String to);
 
-    /**
-     * Rolls back a migration from one version to another.
-     *
-     * @param from the version to roll back from.
-     * @param to   the version to roll back to.
-     */
+    /** Rolls back the versions in {@code [to, from]}, newest first. */
     void rollback(String from, String to);
 }

@@ -1,0 +1,65 @@
+spring:
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
+      - org.springframework.boot.autoconfigure.orm.jpa.HibernateJpaAutoConfiguration
+migration:
+  mode: INTERACTIVE
+  batch-size: 64
+  executor: PARALLEL
+  parallel:
+    threads: 4
+  datasources:
+    legacy:
+      url: jdbc:h2:mem:legacy-${random.uuid};DB_CLOSE_DELAY=-1;INIT=RUNSCRIPT FROM 'classpath:db/legacy-seed.sql'
+      username: sa
+      read-only: true
+    app:
+      url: jdbc:h2:mem:app-${random.uuid};DB_CLOSE_DELAY=-1
+      username: sa
+      jpa:
+        packages-to-scan: com.avx.migration.testapp.domain
+  history:
+    datasource: app
+  tasks:
+    - name: create-schema
+      type: SQL
+      version: "1.0.0"
+      order: 1
+      target: app
+      scripts: [ classpath:db/schema.sql ]
+      rollback-scripts: [ classpath:db/schema-rollback.sql ]
+    - name: copy-customers
+      type: TABLE_COPY
+      version: "1.0.0"
+      order: 2
+      source: legacy
+      target: app
+      source-table: CUSTOMER
+      where: "DELETED = 0"
+      order-by: ID
+      target-table: customers
+      columns: { id: ID, full_name: NAME, email: EMAIL }
+      transformer: emailNormalizer
+      version-column: migration_version
+    - name: import-countries
+      type: CSV_IMPORT
+      version: "1.0.0"
+      order: 4
+      target: app
+      file: classpath:data/countries.csv
+      target-table: countries
+      version-column: migration_version
+    - name: uppercase-names
+      type: SQL
+      version: "1.1.0"
+      target: app
+      sql: "UPDATE customers SET full_name = UPPER(full_name) WHERE migration_version = '1.0.0'"
+      rollback-sql: "UPDATE customers SET full_name = REPLACE(full_name, 'CUSTOMER', 'Customer')"
+    - name: v3-table
+      type: SQL
+      version: "3.0.0"
+      order: 1
+      target: app
+      sql: "CREATE TABLE tmp_v3 (id INT); INSERT INTO tmp_v3 VALUES (1);"
+      rollback-sql: "DROP TABLE tmp_v3"

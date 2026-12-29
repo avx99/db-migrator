@@ -1,205 +1,115 @@
 package com.avx.migration.jobs;
 
-import com.avx.migration.annotations.Executable;
 import com.avx.migration.config.MigrationMode;
 import com.avx.migration.config.MigrationUtilsProperties;
 import com.avx.migration.config.RollbackStrategy;
+import com.avx.migration.dto.Job;
 import com.avx.migration.dto.Migration;
-import com.avx.migration.jobs.spec.Job;
+import com.avx.migration.engine.JobCatalog;
+import com.avx.migration.engine.JobDefinition;
+import com.avx.migration.engine.JobState;
+import com.avx.migration.engine.MigrationEngine;
+import com.avx.migration.engine.RunSummary;
 import com.avx.migration.jobs.spec.MigrationLauncher;
 import com.avx.migration.jobs.spec.MigrationService;
-import com.avx.migration.utils.ReflectionUtils;
-import com.avx.migration.utils.VersionsUtils;
-import com.avx.migration.utils.factory.ExecutorFactory;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.commons.lang3.tuple.Pair;
-import org.springframework.context.ApplicationContext;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 
 /**
- * Launcher class responsible for executing migration jobs.
- * <p>
- * The Launcher class scans for and executes jobs in the application context based on configurations in
- * the `MigrationUtilsProperties` class. If the migration feature is enabled, the jobs are executed sequentially,
- * in batches, according to the provided configuration.
- * </p>
+ * Startup launcher (NON_INTERACTIVE mode) and default {@link MigrationService} implementation.
  */
+@Slf4j
 @Component
 @RequiredArgsConstructor
-@Slf4j
 public class Launcher implements MigrationService, MigrationLauncher {
 
-    private final MigrationUtilsProperties migrationUtilsProperties;
-    private final ApplicationContext ctx;
+    private final MigrationUtilsProperties properties;
+    private final MigrationEngine engine;
+    private final JobCatalog catalog;
 
     @Override
     public void jobLauncher() {
-        log.info("Starting job launcher");
+        var jobs = catalog.all();
+        log.info("DB Migrator started: mode={}, executor={}, rollback-strategy={}, {} job(s)",
+                properties.getMode(), properties.getExecutor(), properties.getRollbackStrategy(), jobs.size());
 
-        // Check rollback strategy
-        if (RollbackStrategy.NONE.equals(migrationUtilsProperties.getRollbackStrategy())) {
-            log.warn("No rollback strategy is applied");
-        }
-
-        if (!MigrationMode.NON_INTERACTIVE.equals(migrationUtilsProperties.getMode())) {
-            log.info("Non interactive mode is chosen, please access the UI in order to launch jobs manually");
+        if (properties.getMode() == MigrationMode.INTERACTIVE) {
+            log.info("INTERACTIVE mode: jobs are launched manually through the REST API{}",
+                    properties.getUi().isEnabled() ? " or the UI on port " + properties.getUi().getPort() : "");
             return;
         }
-
-        // Check if migration is enabled via the configuration properties
-        if (migrationUtilsProperties.isEnabled()) {
-            log.info("Migration feature is enabled, proceeding with job execution");
-
-            // Find executable job classes based on package and versions defined in the configuration
-            var jobs = ReflectionUtils.findExecutableClasses(migrationUtilsProperties.getJobsPackage(), migrationUtilsProperties.getVersions(), Boolean.TRUE);
-
-            if (jobs == null || jobs.isEmpty()) {
-                log.warn("No jobs found to execute");
-                return;
-            }
-
-            // Log the number of jobs found
-            log.info("Found {} job(s) to execute", jobs.size());
-            processJobs(jobs, ctx);
-        } else {
-            log.info("Migration feature is disabled, skipping job execution");
+        if (!properties.isEnabled()) {
+            log.info("Migration is disabled (migration.enabled=false), skipping job execution");
+            return;
         }
-
-        log.info("Job launcher execution completed");
-    }
-
-    private void processJobs(List<Pair<Class<?>, String>> jobs, ApplicationContext ctx) {
-        // Iterate over the jobs and execute each
-        for (var job : jobs) {
-            try {
-                log.info("Preparing to execute job: {}", job.getLeft().getSimpleName());
-
-                // Get the Job bean from the application context
-                var jobBean = (Job) ctx.getBean(job.getLeft());
-
-                // Log the successful retrieval of the job bean
-                log.debug("Retrieved job bean for: {}", job.getLeft().getSimpleName());
-
-                // Create a SequentialExecutor for the job and execute with the configured batch size
-                var executor = ExecutorFactory.getExecutor(migrationUtilsProperties.getExecutor(), jobBean, job.getRight());
-                log.info("Executing job with batch size: {}", migrationUtilsProperties.getBatchSize());
-
-                if (migrationUtilsProperties.getRollbackStrategy() == null || RollbackStrategy.NONE.equals(migrationUtilsProperties.getRollbackStrategy())) {
-                    log.info("No rollback strategy is applied, performing migration directly");
-                    executor.execute(migrationUtilsProperties.getBatchSize());
-
-                } else if (RollbackStrategy.FORCE.equals(migrationUtilsProperties.getRollbackStrategy())) {
-                    log.info("No migration will be performed only rollback method will be launched");
-                    rollback(jobs, ctx);
-                    return;
-
-                } else if (RollbackStrategy.ON_ERROR.equals(migrationUtilsProperties.getRollbackStrategy())) {
-                    log.info("Performing migration with rollback in case of error while executing");
-                    try {
-                        executor.execute(migrationUtilsProperties.getBatchSize());
-                    } catch (Exception e) {
-                        log.error("Getting issue while migrating, performing rollback ...");
-                        rollback(jobs, ctx);
-                        return;
-                    }
-                }
-
-                log.info("Job {} executed successfully", job.getLeft().getSimpleName());
-
-            } catch (Exception e) {
-                log.error("Error executing job {}: {}", job.getLeft().getSimpleName(), e.getMessage(), e);
-            }
+        if (jobs.isEmpty()) {
+            log.warn("No jobs found to execute");
+            return;
         }
-    }
+        if (properties.getRollbackStrategy() == RollbackStrategy.NONE) {
+            log.warn("No rollback strategy is applied");
+        }
+        var versions = engine.versions();
+        var first = versions.getFirst();
+        var lastVersion = versions.getLast();
 
+        RunSummary result = properties.getRollbackStrategy() == RollbackStrategy.FORCE
+                ? engine.rollback(lastVersion, first, false)
+                : engine.migrate(first, lastVersion, false);
+        log.info("DB Migrator startup run finished: {} - {}", result.getStatus(), result.getMessage());
+    }
 
     @Override
     public List<Migration> getMigrations() {
-        var jobList = ReflectionUtils.findExecutableClasses(migrationUtilsProperties.getJobsPackage(), migrationUtilsProperties.getVersions(), Boolean.FALSE);
-        var jobs = new HashMap<String, List<com.avx.migration.dto.Job>>();
-        var migrations = new ArrayList<Migration>();
-        jobList.forEach(job -> {
-            if (job.getLeft().isAnnotationPresent(Executable.class)) {
-                var executable = job.getLeft().getAnnotation(Executable.class);
+        var states = engine.jobStates();
+        var byVersion = new LinkedHashMap<String, List<Job>>();
+        for (JobDefinition def : catalog.all()) {
+            var view = states.get(def.key());
+            var state = view == null ? JobState.PENDING : view.state();
+            var last = view == null ? null : view.lastExecution();
+            byVersion.computeIfAbsent(def.version(), v -> new ArrayList<>()).add(Job.builder()
+                    .key(def.key())
+                    .version(def.version())
+                    .name(def.name())
+                    .type(def.type())
+                    .description(def.description())
+                    .order(def.order())
+                    .active(def.enabled())
+                    .executed(state == JobState.MIGRATED)
+                    .rollBacked(state == JobState.ROLLED_BACK)
+                    .status(state.name())
+                    .lastRunAt(last == null ? null : last.getStartedAt())
+                    .lastProcessed(last == null ? null : last.getProcessed())
+                    .lastError(last == null ? null : last.getError())
+                    .details(def.details())
+                    .build());
+        }
+        var result = new ArrayList<Migration>();
+        byVersion.forEach((version, jobs) -> result.add(new Migration(version, aggregate(jobs), jobs)));
+        return result;
+    }
 
-                var jobVersion = executable.version();
-                var jobEnabled = executable.enable();
-                var jobOrder = executable.order();
-                var jobDescription = executable.description();
-                var jobName = job.getLeft().getAnnotation(Component.class).value();
-
-                var jobDto = com.avx.migration.dto.Job
-                        .builder()
-                        .version(jobVersion)
-                        .name(jobName)
-                        .description(jobDescription)
-                        .active(jobEnabled)
-                        .order(Integer.parseInt(jobOrder))
-                        .build();
-
-                jobs.compute(jobVersion, (k, v) -> {
-                    if (v == null) {
-                        v = new ArrayList<>();
-                    }
-                    v.add(jobDto);
-                    return v;
-                });
-            }
-        });
-        jobs.forEach((k, v) -> migrations.add(Migration.builder().version(k).jobs(v).build()));
-        return migrations;
+    private static String aggregate(List<Job> jobs) {
+        var active = jobs.stream().filter(Job::active).toList();
+        if (active.stream().anyMatch(j -> "FAILED".equals(j.status()))) return "FAILED";
+        if (active.stream().anyMatch(j -> "RUNNING".equals(j.status()))) return "RUNNING";
+        if (!active.isEmpty() && active.stream().allMatch(j -> "MIGRATED".equals(j.status()))) return "MIGRATED";
+        if (active.stream().anyMatch(j -> "MIGRATED".equals(j.status()))) return "PARTIAL";
+        return "PENDING";
     }
 
     @Override
     public void migrate(String from, String to) {
-        var jobs = getRangeOfJobs(from, to);
-        processJobs(jobs, ctx);
+        engine.migrate(from, to, false);
     }
-
 
     @Override
     public void rollback(String from, String to) {
-        // the order switched since it's a rollback
-        var jobs = getRangeOfJobs(to, from);
-        rollback(jobs, ctx);
+        engine.rollback(from, to, false);
     }
-
-    private ArrayList<Pair<Class<?>, String>> getRangeOfJobs(String from, String to) {
-        var jobList = ReflectionUtils.findExecutableClasses(migrationUtilsProperties.getJobsPackage(), migrationUtilsProperties.getVersions(), Boolean.TRUE);
-        var jobs = new ArrayList<Pair<Class<?>, String>>();
-        assert jobList != null;
-        jobList.forEach(job -> {
-            if (VersionsUtils.isVersionInRange(job.getRight(), from, to)) {
-                jobs.add(Pair.of(job.getLeft(), job.getRight()));
-            }
-        });
-        return jobs;
-    }
-
-    private void rollback(List<Pair<Class<?>, String>> jobs, ApplicationContext ctx) {
-        jobs.sort(Comparator.comparing((Pair<Class<?>, ?> clazz) -> {
-                            var annotation = clazz.getLeft().getAnnotation(Executable.class);
-                            return annotation.version();  // Compare by version
-                        }, Comparator.reverseOrder())  // Reverse the order for version to make it descending
-                        .thenComparingInt(clazz -> {
-                            var annotation = clazz.getLeft().getAnnotation(Executable.class);
-                            return Integer.parseInt(annotation.order());  // Compare order in ascending
-                        })
-        );
-
-        jobs.forEach(currentJob -> {
-            var currentJobBean = (Job) ctx.getBean(currentJob.getLeft());
-            var currentExecutor = ExecutorFactory.getExecutor(migrationUtilsProperties.getExecutor(), currentJobBean, currentJob.getRight());
-            currentExecutor.rollback();
-        });
-        log.warn("rollback all jobs");
-    }
-
 }
-

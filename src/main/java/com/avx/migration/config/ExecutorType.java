@@ -1,15 +1,19 @@
 package com.avx.migration.config;
 
 /**
- * Enum representing the different types of executors used for migration processing.
- * Currently, only the {@link #SEQUENTIAL} executor type is available, which processes
- * migrations in a batch-by-batch manner using a single thread.
+ * Strategy used to process the batches of a job.
  */
 public enum ExecutorType {
 
+    /** Batches are processed one after the other on the calling thread. */
+    SEQUENTIAL,
+
     /**
-     * SEQUENTIAL executor type.
-     * This executor processes migrations in sequence, handling one batch at a time using a single thread.
+     * Batches of the same job are processed concurrently on virtual threads, bounded by
+     * {@code migration.parallel.threads}. Jobs themselves still run one after the other, in
+     * version/order sequence, so cross-job ordering guarantees are preserved.
+     * <p>
+     * {@code Job#migrate(page, size, version)} must be safe to call concurrently for different pages.
      */
-    SEQUENTIAL
+    PARALLEL
 }

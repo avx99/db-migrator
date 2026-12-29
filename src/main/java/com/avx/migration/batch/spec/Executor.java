@@ -1,46 +1,30 @@
 package com.avx.migration.batch.spec;
 
 /**
- * Interface representing an executor that processes tasks in batches.
- * The implementation of this interface is responsible for executing jobs
- * in a batch-wise manner, where the batch size determines the number of
- * records or tasks processed in each iteration.
- *
- * <p>This interface is typically used in scenarios where large datasets
- * need to be processed in smaller, more manageable chunks to optimize
- * performance and resource utilization.
- *
- * <p>Implementations of this interface should provide the logic to execute
- * jobs in batches, ensuring that each batch is handled sequentially or
- * concurrently based on the application's requirements.
- *
- * <p>Usage example:
- * <pre>
- * public class BatchExecutor implements Executor {
- *     &#64;Override
- *     public void execute(Integer batchSize) {
- *         // Logic to process records in batches of the specified size
- *     }
- *
- *     &#64;Override
- *     public void rollback() {
- *         // Logic to process records rollback for a specific version
- *     }
- * }
- * </pre>
+ * Processes a job in batches.
+ * <p>
+ * The job's {@code getSize()} is split in pages of {@code batchSize} items and
+ * {@code Job#migrate(page, batchSize, version)} is called once per page. Implementations decide
+ * how pages are scheduled (one after the other, concurrently...).
  */
 public interface Executor {
 
     /**
-     * Executes tasks in batches of the specified size.
+     * Executes every batch of the job.
      *
-     * @param batchSize the number of records or tasks to process in each batch
+     * @param batchSize the number of records to process in each batch
+     * @throws RuntimeException the first failure of a batch, after which no new batch is started
      */
     void execute(Integer batchSize);
 
-    /**
-     * Executes rollback for specified version.
-     *
-     */
+    /** Executes the rollback of the job's version. */
     void rollback();
+
+    /** Number of pages needed to process {@code total} items. */
+    static long pages(long total, int batchSize) {
+        if (batchSize <= 0) {
+            throw new IllegalArgumentException("batch-size must be > 0");
+        }
+        return (total + batchSize - 1) / batchSize;
+    }
 }
